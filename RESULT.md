@@ -3,6 +3,94 @@
 **Live URL: https://blainehodder.github.io/sunshine-game/**
 Repo: https://github.com/blainehodder/sunshine-game (public, Pages from `main`, status "built")
 
+## Fix pass — 2026-12-03 (commit da725d7): the blank-screen bug
+
+**Symptom (user's iPhone + desktop Chromium):** page boots, status reads
+"WebGPU · Rapier casts", HUD and touch buttons render, start card dismisses —
+but the viewport stays solid sky blue and the HUD never leaves its initial
+values. No error text anywhere.
+
+**Root cause:** `js/main.js` was written against a Keeper API that
+`js/scoring.js` never had. On the **first frame**, the HUD block ran
+`keeper.bankedTotal.toLocaleString()` — `bankedTotal` is `undefined` (the
+field is `keeper.total`) — throwing a TypeError **before** the HUD updates
+and **before** `renderer.render()`. Because `requestAnimationFrame(frame)`
+was the first line of `frame()`, the loop re-armed itself and re-threw
+every frame, silently (page errors go to the console, which nobody sees on
+a phone). The sim actually stepped invisibly behind the frozen HUD. The
+Node drive test could not catch this: it never imports `main.js`, and it
+wires the tracker correctly itself, so it passed 22/22 on a page that
+could not run at all. Same wiring family, also fixed:
+
+- HUD combo line used nonexistent `keeper.entries`, `keeper.settleTime`,
+  `keeper.idleTime` → now `keeper.combo`, `Co.settle`, `keeper.idle`.
+- `keeper.on = (type, d) => …` **assigned over** the Keeper's `on(fn)`
+  method, so the feed listener never registered → proper `keeper.on(fn)`
+  with the real single-event-object signature.
+- `drainEvents` switched on `ev.t`, but the controller pushes `ev.type` —
+  every controller event was silently dropped in the browser (tricks
+  could never score). Fixed, with the tracker calls given their real
+  signatures (`endAir(ev.spinDeg, {plainPop})`, `somersault(ev.kind,
+  ev.turns)`, `beginAir()`, `endGrind()`).
+- Grab pose read nonexistent `tracker.airGrabbed` → `tracker.grabbed`.
+- **Fallback renderer was also broken:** `new THREE.WebGLRenderer()` —
+  three r187's WebGPU build exports no standalone WebGLRenderer, so any
+  device without WebGPU died at boot. Fallback is now `WebGPURenderer`
+  with `forceWebGL: true`.
+
+**Guards added (this failure class can no longer ship silently):**
+- The frame loop is wrapped: a throw inside a frame is caught, logged,
+  and written to the status line; the loop keeps running.
+- `index.html` carries an independent stall watchdog (plain script, runs
+  even if the module never loads): `window.onerror` /
+  `unhandledrejection` are written to the status line; if fewer than 5
+  frames render in the first 10 s, or the rider has not moved 6 s after
+  drop-in, the status line says so and why.
+- `window.__rider` test hook per PORT-FIDELITY §T (function returning
+  `{t, state, grounded, pos, vel, heading, steering, leanDeg, airTime,
+  landIn, combo{active,tally}, total, banks, drops, camera{pos, anchor,
+  fov}}`), plus `window.__game.start()` and `window.__touchControls` —
+  the verifier's browser drive test can now run against the live build.
+
+**Verifier findings folded in:**
+- **F9** — takeoff picker: the rider's own line (airCurve 0) now gets the
+  spec's +150 head start, so a neutral pop no longer veers. Measured on
+  flat ground: airCurve 0 installed, veer 0.0°, lateral 0.00 m (was
+  17.0° / 1.0 m).
+- **F17** — standstill recovery on gentle ground: low-speed drag taper
+  0.3 → 0.12 (at-speed drag stack untouched), and a tap of JUMP below
+  3 m/s is a skate-style push stroke (+2.6 m/s along the board, cap
+  4.5) instead of a pop; a held charge still pops. Measured from rest on
+  the village plateau: self-start 0.76 m/s after 3 s with no input (was
+  0.22); one tap → 2.88 m/s and 2.7 m travelled in ~1.1 s.
+
+**Verification (headless Chromium 158 + puppeteer, vendored CDN modules
+byte-identical; the VM's browser cannot reach jsDelivr directly):**
+- Reproduced the original failure first: pageerror
+  `TypeError: Cannot read properties of undefined (reading
+  'toLocaleString') at frame (main.js:594)` repeating every frame.
+- After the fix, WebGPU path: zero game pageerrors, frames advance
+  (200+ in 3 s), HUD live (speed/alt updating), rider travels ~88 m in
+  10 s from spawn, `__rider()` returns live state, hold-ArrowLeft 1 s →
+  heading +105° through the real input path. (This VM's SwiftShader
+  WebGPU logs async `createBuffer`/`popErrorScope` complaints — a
+  software-implementation limit, not seen on the user's iPhone, where
+  WebGPU engaged cleanly.)
+- WebGL2 fallback path (navigator.gpu hidden): boots clean, and a
+  screenshot shows the actual scene — rider in red on his board, lodge
+  building with shadow, lift towers/cables, corduroy snow. 1,185+
+  distinct colours vs. the previous uniform blue.
+- Watchdog self-test: an injected uncaught error appears on the status
+  line within a second.
+- Node: existing `test/drive.mjs` still 22/22 on both cast backends;
+  targeted F9/F17 checks (scratch/fix-check.mjs) all pass.
+- Deployment: pushed da725d7; live `index.html`, `js/main.js`,
+  `js/controller.js` md5-match the local files, Pages status "built",
+  and a byte-identical mirror of the live site was re-run in the browser
+  harness successfully.
+
+## Original build notes (pre-fix)
+
 **Blog note (per the hosting authorization):** nothing was removed and the kill
 authorization was not needed. The game coexists as a project site. Separately,
 the Second Shift blog is currently NOT being served by GitHub at all: the
