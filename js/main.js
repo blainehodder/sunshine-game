@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { Terrain } from './terrain.js';
 import { Rider, DT } from './controller.js';
-import { Keeper, TrickTracker } from './scoring.js';
+import { Keeper, TrickTracker, Co } from './scoring.js';
 import { createAnalyticCasts } from './casts-analytic.js';
 import { V } from './vec.js';
 
@@ -23,15 +23,21 @@ function mulberry32(seed) {
 }
 
 async function makeRenderer() {
+  // three r187's WebGPU build exports no standalone WebGLRenderer — the
+  // WebGL2 fallback is the same WebGPURenderer class with forceWebGL.
+  // (The original code's `new THREE.WebGLRenderer()` threw TypeError on
+  // any device without WebGPU, killing the whole boot.)
+  const { WebGPURenderer } = await import('three/webgpu');
   if (navigator.gpu) {
     try {
-      const { WebGPURenderer } = await import('three/webgpu');
       const r = new WebGPURenderer({ antialias: true });
       await r.init();
       return { renderer: r, kind: 'WebGPU' };
     } catch (e) { console.warn('WebGPU init failed, falling back to WebGL2', e); }
   }
-  return { renderer: new THREE.WebGLRenderer({ antialias: true }), kind: 'WebGL2' };
+  const r = new WebGPURenderer({ antialias: true, forceWebGL: true });
+  await r.init();
+  return { renderer: r, kind: 'WebGL2' };
 }
 
 async function boot() {
@@ -427,24 +433,25 @@ async function main() {
   const feedEl = document.getElementById('feed');
   const feed = [];
   const pushFeed = (text) => { feed.unshift({ text, t: performance.now() }); if (feed.length > 3) feed.pop(); };
-  keeper.on = (type, d) => {
-    if (type === 'bank') pushFeed(`+${d.total} banked — ${d.names.join(' + ')}`);
-    else if (type === 'drop') pushFeed('combo dropped');
-    else if (type === 'trick') pushFeed(`${d.name} +${d.points}`);
-  };
+  let banks = 0, drops = 0;
+  keeper.on((e) => {
+    if (e.type === 'bank') { banks++; pushFeed(`+${e.amount} banked — ${e.names.join(' + ')}`); }
+    else if (e.type === 'drop') { drops++; pushFeed('combo dropped'); }
+    else if (e.type === 'trick') pushFeed(`${e.entry.name} +${Math.round(e.entry.points)}`);
+  });
   let landDip = 0;
   function drainEvents() {
     for (const ev of rider.events.splice(0)) {
-      switch (ev.t) {
-        case 'takeoff': tracker.beginAir(ev.airTimeStart); break;
-        case 'touchdown': landDip = 1; tracker.endAir(rider, ev); break;
-        case 'somersault': tracker.somersault(); break;
+      switch (ev.type) {
+        case 'takeoff': tracker.beginAir(); break;
+        case 'touchdown': landDip = 1; tracker.endAir(ev.spinDeg, { plainPop: ev.popped }); break;
+        case 'somersault': tracker.somersault(ev.kind, ev.turns); break;
         case 'autoGrab': tracker.grab('Method'); break;
         case 'grindStart': tracker.beginGrind(ev.family); break;
-        case 'grindEnd': tracker.endGrind(rider.grindAirTime || 0); break;
+        case 'grindEnd': tracker.endGrind(); break;
         case 'butterStart': tracker.beginButter(); break;
         case 'butterEnd': tracker.endButter(); break;
-        case 'respawn': break;
+        case 'respawn': keeper.drop(); break;
       }
     }
   }
@@ -511,9 +518,8 @@ async function main() {
   const stateEl = document.getElementById('stateVal');
   const grabRow = document.getElementById('grabRow');
 
-  let last = performance.now(), acc = 0;
-  function frame(now) {
-    requestAnimationFrame(frame);
+  let last = performance.now(), acc = 0, simT = 0;
+  function frameBody(now) {
     const rdt = Math.min((now - last) / 1000, 0.1);
     last = now;
 
@@ -529,6 +535,7 @@ async function main() {
     let guard = 0;
     while (acc >= DT && guard++ < 12) {
       rider.step(DT);
+      simT += DT;
       drainEvents();
       if (rider.state === 'Grinding') tracker.holdGrind(DT);
       if (rider.buttering) tracker.holdButter(DT);
@@ -541,7 +548,7 @@ async function main() {
 
     // rider presentation
     landDip = Math.max(0, landDip - rdt / 0.22);
-    const grabPose = rider.state === 'Airborne' && tracker.airGrabbed ? 0.55 : 0;
+    const grabPose = rider.state === 'Airborne' && tracker.grabbed ? 0.55 : 0;
     const crouchVis = Math.min(1, Math.max(rider.bodyCrouch * 0.85, grabPose, landDip));
     riderMesh.body.position.y = -0.30 * crouchVis;
     riderMesh.torsoG.rotation.x = -0.5 * crouchVis;
@@ -591,10 +598,10 @@ async function main() {
     updateChairs(rdt);
 
     // HUD
-    scoreEl.textContent = keeper.bankedTotal.toLocaleString();
+    scoreEl.textContent = keeper.total.toLocaleString();
     if (keeper.active) {
-      const names = keeper.entries.filter((e) => !e.ended).map((e) => e.name).join(' + ');
-      comboEl.textContent = `Combo ${keeper.tally} — ${names} · banks in ${Math.max(0, keeper.settleTime - keeper.idleTime).toFixed(1)}s`;
+      const names = keeper.combo.map((e) => e.name).join(' + ');
+      comboEl.textContent = `Combo ${keeper.tally} — ${names} · banks in ${Math.max(0, Co.settle - keeper.idle).toFixed(1)}s`;
     } else comboEl.textContent = '';
     speedEl.textContent = Math.round(speed * 3.6);
     altEl.textContent = Math.round(rider.pos.y);
@@ -604,6 +611,55 @@ async function main() {
     feedEl.innerHTML = feed.filter((f) => nowMs - f.t < 4200).map((f) => `<div>${f.text}</div>`).join('');
 
     renderer.render(scene, camera);
+    window.__framesRendered = (window.__framesRendered || 0) + 1;
+  }
+
+  // The loop wrapper: a throw inside a frame must surface on the status
+  // line, never spin silently (the blank-screen bug was exactly that: a
+  // HUD TypeError re-thrown every frame while RAF re-armed itself).
+  let frameErrShown = false;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    try { frameBody(now); } catch (err) {
+      console.error(err);
+      if (!frameErrShown) { frameErrShown = true; setStatus('⚠ ' + err.message); }
+    }
+  }
+
+  // ---- test hooks (PORT-FIDELITY §T): read-only snapshots for the
+  // verifier's browser drive test; the game never reads them back. ----
+  window.__rider = () => ({
+    t: simT,
+    state: rider.state,
+    grounded: rider.state === 'Riding',
+    pos: { x: rider.pos.x, y: rider.pos.y, z: rider.pos.z },
+    vel: { x: rider.vel.x, y: rider.vel.y, z: rider.vel.z },
+    heading: { x: rider.heading.x, y: rider.heading.y, z: rider.heading.z },
+    steering: rider.steering,
+    leanDeg: rider.leanAngle / (Math.PI / 180),
+    airTime: rider.airTime,
+    landIn: rider.state === 'Airborne' && rider.predicted ? Math.max(0, rider.predicted.time) : Infinity,
+    combo: { active: keeper.active, tally: keeper.tally },
+    total: keeper.total,
+    banks, drops,
+    camera: {
+      pos: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      anchor: { x: rider.pos.x, y: rider.pos.y + 0.95, z: rider.pos.z },
+      fov: camera.fov,
+    },
+  });
+  window.__game = { start: () => { document.getElementById('overlay').style.display = 'none'; } };
+  {
+    const centre = (el) => {
+      if (!el) return { x: 0, y: 0 };
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    };
+    window.__touchControls = {
+      left: centre(document.getElementById('btnL')),
+      right: centre(document.getElementById('btnR')),
+      jump: centre(document.getElementById('btnJump')),
+    };
   }
 
   // chairs animate along the lift cables built in boot()

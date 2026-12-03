@@ -320,7 +320,7 @@ export class Rider {
     if (n < 1e-6) return vel;
     const r = 0.5 * V.lerp(1, 0.65, this.bodyCrouch);
     let a = 0.42 + Math.max(0, n - 12) * r;
-    a += 0.3 * sstep01(4 - n);                                   // low-speed taper
+    a += 0.12 * sstep01(4 - n);                                  // low-speed taper (snowboard adaptation: 0.3 in theirs left a board stranded on gentle ground — a 3.35 deg slope could not beat the drag; at-speed stack unchanged)
     if (this.input.brake) a += 12;
     let o = Math.max(0, n - a * dt);
     if (o > SPEED_CAP) o = Math.max(SPEED_CAP, o - 20 * dt);
@@ -393,7 +393,23 @@ export class Rider {
       this.vel = this.payForSnapHeight(this.vel, u.y);
       this.pos = V.add(this.pos, u);
     }
-    if (this.consumeJumpRequest()) this.vel = this.pop(this.vel, this.surfaceNormal);
+    if (this.consumeJumpRequest()) {
+      // Snowboard adaptation (F17): a quick tap at walking pace is a
+      // skate-style push stroke, not a pop — with pushing removed, a rider
+      // stopped on gentle ground had no way to get moving again. A held
+      // charge, or any release at speed, still pops.
+      if (V.len(this.vel) < 3 && this.popHeldTime < 0.3) this.pushStroke();
+      else this.vel = this.pop(this.vel, this.surfaceNormal);
+    }
+  }
+
+  // One paddle stroke along the board line (their push gain family,
+  // 2.3/3.3 per stroke): enough to reach carving speed in two taps.
+  pushStroke() {
+    const bl = this.boardLine();
+    const along = V.dot(this.vel, bl);
+    const target = Math.min(along + 2.6, 4.5);
+    if (target > along) this.vel = V.add(this.vel, V.mul(bl, target - along));
   }
 
   // ---- jumping / flight (§2) -------------------------------------------------
@@ -470,6 +486,7 @@ export class Rider {
         const faceDeg = V.angle(pred.normal, UP) / DEG;
         if (faceDeg >= 15 && faceDeg <= 60) score += 300;
         if (Math.abs(curve) * pred.time > 145) score = -200000;
+        if (curve === 0) score += 150; // the rider's own line gets a head start (spec §2.5.1), so a neutral jump is not veered by a tie
       }
       if (!best || score > best.score) best = { score, curve, pred };
     }

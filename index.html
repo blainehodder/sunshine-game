@@ -85,6 +85,7 @@
     <table>
       <tr><td class="k">Steer</td><td>← → or A / D &nbsp;·&nbsp; touch: hold left / right side of the screen</td></tr>
       <tr><td class="k">Jump</td><td>Hold SPACE (or JUMP) to crouch, release to pop — longer hold, bigger pop</td></tr>
+      <tr><td class="k">Push</td><td>Tap SPACE / JUMP while nearly stopped — a skate-style paddle stroke to get moving on flat ground</td></tr>
       <tr><td class="k">Grabs</td><td>1 / 2 / 3 / 4 in the air = Indy / Melon / Method / Stalefish</td></tr>
       <tr><td class="k">Spin</td><td>Steer while airborne</td></tr>
       <tr><td class="k">Flip</td><td>W / S (or ↑ / ↓) while airborne = backflip / frontflip</td></tr>
@@ -97,6 +98,55 @@
   </div>
 </div>
 
+<script>
+// Stall watchdog: independent of the game module, so a failure anywhere —
+// module load, init, or the frame loop — becomes visible on the status
+// line instead of a silent blank screen. Captures uncaught errors and
+// rejections, checks that frames actually render, and checks that the
+// rider actually moves after drop-in.
+(function () {
+  var statusEl = document.getElementById('status');
+  var errors = [];
+  window.__wdErrors = errors;
+  function show(t) { if (statusEl) statusEl.textContent = t; }
+  window.addEventListener('error', function (e) {
+    var m = (e && e.message) || 'unknown error';
+    errors.push(m);
+    show('⚠ ' + m);
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    var r = e && e.reason;
+    var m = 'async: ' + ((r && r.message) || r || 'rejected');
+    errors.push(m);
+    show('⚠ ' + m);
+  });
+  var t0 = performance.now();
+  var moveCheck = null;
+  var warned = false;
+  setInterval(function () {
+    if (warned) return;
+    var frames = window.__framesRendered || 0;
+    var elapsed = (performance.now() - t0) / 1000;
+    if (elapsed > 10 && frames < 5) {
+      warned = true;
+      show('⚠ render loop stalled (' + frames + ' frames rendered)' +
+        (errors.length ? ' — ' + errors[errors.length - 1] : ' — no error captured; check the console'));
+      return;
+    }
+    var overlay = document.getElementById('overlay');
+    if (!window.__rider || !overlay || getComputedStyle(overlay).display !== 'none') return;
+    var s = window.__rider();
+    if (!moveCheck) { moveCheck = { x: s.pos.x, z: s.pos.z, at: performance.now() }; return; }
+    if (performance.now() - moveCheck.at > 6000) {
+      var d = Math.hypot(s.pos.x - moveCheck.x, s.pos.z - moveCheck.z);
+      if (d < 0.5 && s.state === 'Riding') {
+        warned = true;
+        show('⚠ rider has not moved since drop-in — tap JUMP to push, or hold a side of the screen to carve');
+      }
+    }
+  }, 500);
+})();
+</script>
 <script type="module" src="./js/main.js"></script>
 </body>
 </html>
