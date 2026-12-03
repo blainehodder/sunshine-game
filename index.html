@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Sunshine Village — Snowboard Prototype</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#9fc7ee; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { position:fixed; inset:0; }
+  canvas { display:block; }
+  .panel { position:absolute; color:#fff; text-shadow:0 1px 3px rgba(10,30,60,.55); pointer-events:none; z-index:5; }
+  #scoreBox { top:10px; left:12px; }
+  #scoreBox .total { font-size:30px; font-weight:800; line-height:1; }
+  #scoreBox .combo { font-size:15px; font-weight:600; min-height:20px; color:#ffe27a; }
+  #feed { font-size:13px; opacity:.92; min-height:16px; }
+  #statsBox { top:10px; right:12px; text-align:right; font-size:14px; font-weight:600; }
+  #statsBox .speed { font-size:26px; font-weight:800; }
+  #status { bottom:10px; left:12px; font-size:12px; opacity:.85; }
+  #overlay { position:absolute; inset:0; background:rgba(8,25,48,.55); display:flex; align-items:center; justify-content:center; z-index:20; }
+  #overlay .card { background:rgba(255,255,255,.96); border-radius:14px; padding:22px 26px; max-width:520px; width:calc(100% - 48px); color:#17304d; box-shadow:0 12px 40px rgba(0,0,0,.35); }
+  #overlay h1 { margin:0 0 4px; font-size:24px; }
+  #overlay p { margin:6px 0; font-size:14px; line-height:1.45; }
+  #overlay table { border-collapse:collapse; margin:10px 0; font-size:13px; }
+  #overlay td { padding:2px 10px 2px 0; vertical-align:top; }
+  #overlay td.k { font-weight:700; white-space:nowrap; }
+  #dropIn { pointer-events:auto; background:#e4572e; color:#fff; border:0; border-radius:9px; padding:12px 22px; font-size:17px; font-weight:800; cursor:pointer; width:100%; margin-top:8px; }
+  .tbtn { position:absolute; z-index:10; pointer-events:auto; border:2px solid rgba(255,255,255,.65); background:rgba(15,35,60,.45); color:#fff; border-radius:14px; font-weight:800; display:none; align-items:center; justify-content:center; user-select:none; -webkit-user-select:none; touch-action:none; backdrop-filter: blur(2px); }
+  .tbtn.on { background:rgba(228,87,46,.65); }
+  body.touch .tbtn { display:flex; }
+  #btnL { left:14px; bottom:96px; width:76px; height:76px; font-size:30px; }
+  #btnR { right:14px; bottom:96px; width:76px; height:76px; font-size:30px; }
+  #btnJump { right:14px; bottom:186px; width:76px; height:64px; font-size:15px; }
+  #btnButter { left:14px; bottom:186px; width:76px; height:64px; font-size:13px; }
+  #grabRow { position:absolute; right:100px; bottom:100px; z-index:10; display:none; gap:8px; }
+  body.touch #grabRow.air { display:flex; }
+  #grabRow .tbtn { position:static; width:62px; height:52px; font-size:12px; }
+  #btnRespawn { position:absolute; top:64px; right:12px; z-index:10; pointer-events:auto; background:rgba(15,35,60,.45); color:#fff; border:2px solid rgba(255,255,255,.5); border-radius:9px; padding:6px 10px; font-size:12px; font-weight:700; cursor:pointer; }
+  .zone { position:absolute; top:0; bottom:0; width:34%; z-index:4; display:none; touch-action:none; }
+  body.touch .zone { display:block; }
+  #zoneL { left:0; } #zoneR { right:0; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
+    "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.19.0/+esm"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="scoreBox" class="panel">
+  <div class="total" id="scoreTotal">0</div>
+  <div class="combo" id="comboLine"></div>
+  <div id="feed"></div>
+</div>
+<div id="statsBox" class="panel">
+  <div class="speed"><span id="speedVal">0</span> km/h</div>
+  <div><span id="altVal">0</span> m · <span id="stateVal">Riding</span></div>
+</div>
+<button id="btnRespawn" title="Respawn at the village (R)">⟲ Village</button>
+<div id="status" class="panel">loading…</div>
+
+<div id="zoneL" class="zone"></div>
+<div id="zoneR" class="zone"></div>
+<div id="btnL" class="tbtn">◀</div>
+<div id="btnR" class="tbtn">▶</div>
+<div id="btnJump" class="tbtn">JUMP</div>
+<div id="btnButter" class="tbtn">BUTTER</div>
+<div id="grabRow">
+  <div class="tbtn" data-grab="Indy">INDY</div>
+  <div class="tbtn" data-grab="Melon">MELON</div>
+  <div class="tbtn" data-grab="Method">METHOD</div>
+  <div class="tbtn" data-grab="Stalefish">STALE</div>
+</div>
+
+<div id="overlay">
+  <div class="card">
+    <h1>🏂 Sunshine Village</h1>
+    <p>A snowboard prototype on the real Sunshine Village terrain (public DEM + OpenStreetMap), running a faithful port of the controller from Shopify's BFCM 2026 skate game — kinematic rider, landing prediction, no bails, their exact scoring table.</p>
+    <table>
+      <tr><td class="k">Steer</td><td>← → or A / D &nbsp;·&nbsp; touch: hold left / right side of the screen</td></tr>
+      <tr><td class="k">Jump</td><td>Hold SPACE (or JUMP) to crouch, release to pop — longer hold, bigger pop</td></tr>
+      <tr><td class="k">Grabs</td><td>1 / 2 / 3 / 4 in the air = Indy / Melon / Method / Stalefish</td></tr>
+      <tr><td class="k">Spin</td><td>Steer while airborne</td></tr>
+      <tr><td class="k">Flip</td><td>W / S (or ↑ / ↓) while airborne = backflip / frontflip</td></tr>
+      <tr><td class="k">Butter</td><td>Hold SHIFT on the ground</td></tr>
+      <tr><td class="k">Brake</td><td>S / ↓ on the ground</td></tr>
+      <tr><td class="k">Respawn</td><td>R — back to the village (drops the combo)</td></tr>
+    </table>
+    <p>Combos bank after 3.36 s of clean riding. Repeated tricks decay. Landings never bail — just like the original.</p>
+    <button id="dropIn">Drop in</button>
+  </div>
+</div>
+
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
